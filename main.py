@@ -1,255 +1,672 @@
-import telebot
+import os
 import random
+import time
 from datetime import datetime, timedelta
 
+import telebot
+from telebot import types
+
+# ============================================================
+# CONFIGURAÇÃO
+# ============================================================
+
 TOKEN = "8832824886:AAFTzYVJeG6XlvG1IVJTxWKDGgASgGWZzW4"
-bot = telebot.TeleBot(TOKEN)
 
-# BANCO DE DADOS SIMPLES PRA GUARDAR LEVEL E XP
-usuarios = {}
+bot = telebot.TeleBot(TOKEN, parse_mode="HTML")
 
-frases_zoeira = [
-    "Esse aqui daria um belo casal 😏", "Tá na cara que tem clima entre vocês",
-    "Shipou oficial 💘", "Vocês dois combinam demais!", "Alguém tá afim aqui 👀"
-]
 
-piadas = [
-    "O que o pato falou pro outro pato? Nada, ele é mudo kkk",
-    "Por que o livro de matemática se suicidou? Tinha muitos problemas"
-]
+# ============================================================
+# BANCO SIMPLES EM MEMÓRIA
+# ============================================================
 
-# FUNÇÃO PRA VERIFICAR SE É ADM
+xp_users = {}
+warnings = {}
+
+
+# ============================================================
+# FUNÇÕES AUXILIARES
+# ============================================================
+
+def get_name(user):
+    if user.first_name:
+        return user.first_name
+    return "Usuário"
+
+
 def is_admin(chat_id, user_id):
     try:
         member = bot.get_chat_member(chat_id, user_id)
-        return member.status in ['administrator', 'creator']
-    except:
+        return member.status in ("administrator", "creator")
+    except Exception:
         return False
 
-# FUNÇÃO PRA PEGAR DADOS DO USUÁRIO
-def get_user(user_id):
-    if user_id not in usuarios:
-        usuarios[user_id] = {"xp": 0, "level": 1, "msgs": 0}
-    return usuarios[user_id]
 
-def upar_level(user_id, nome):
-    user = get_user(user_id)
-    user["msgs"] += 1
-    user["xp"] += 1
-    
-    # A CADA 40 MSGS SOBE 1 LEVEL
-    if user["xp"] >= 40:
-        if user["level"] < 100: # LEVEL MAXIMO 100
-            user["xp"] = 0
-            user["level"] += 1
-            return f"🎉 PARABÉNS {nome}! 🎉\nVocê subiu para o **NÍVEL {user['level']}**!"
-    return None
+def get_target(message):
+    """
+    Pega o usuário respondido pela mensagem.
+    """
 
-# === /START ===
-@bot.message_handler(commands=['start'])
-def start(mensagem):
-    bot.reply_to(mensagem, f"""👋 Opa! Eu sou o SUPERBOT
+    if not message.reply_to_message:
+        return None
 
-Manda /menu pra ver tudo que eu faço
-Manda mensagem no grupo pra upar de nível 😈""")
+    return message.reply_to_message.from_user
 
-# === BOAS VINDAS ===
-@bot.message_handler(content_types=['new_chat_members'])
-def boas_vindas(mensagem):
-    for new_user in mensagem.new_chat_members:
-        nome = new_user.first_name
-        texto = f"""👋 SEJA BEM-VINDO(A) {nome} !!! 👋
 
-Bem-vindo ao grupo! 
-Manda /menu pra ver todos os comandos do bot
-Manda mensagem pra upar de nível 😈"""
-        bot.send_message(mensagem.chat.id, texto)
+def admin_only(message):
+    if not is_admin(message.chat.id, message.from_user.id):
+        bot.reply_to(
+            message,
+            "❌ <b>Apenas administradores podem usar esse comando.</b>"
+        )
+        return False
 
-# === MENU ===
-@bot.message_handler(commands=['menu'])
-def menu(mensagem):
-    texto = """**SUPERBOT - MENU COMPLETO**
+    return True
 
-**GERAL** 
-/start /menu /oi /hora /info /id /level
 
-**DIVERSÃO**
-/brincadeira /chipa /sorteio /piada /dado /moeda
+def add_xp(message, amount=10):
+    user = message.from_user
+    user_id = user.id
 
-**UTILIDADES** 
-/calc /link
+    if user_id not in xp_users:
+        xp_users[user_id] = {
+            "name": get_name(user),
+            "xp": 0,
+            "level": 1
+        }
 
-**ADMIN - SÓ ADM DO GRUPO**
-/ban /kick /del /mute /unmute
+    xp_users[user_id]["name"] = get_name(user)
+    xp_users[user_id]["xp"] += amount
 
-Upa de nível a cada 40 mensagens! Max: Nível 100"""
-    bot.reply_to(mensagem, texto)
+    xp = xp_users[user_id]["xp"]
+    old_level = xp_users[user_id]["level"]
 
-@bot.message_handler(commands=['level'])
-def ver_level(mensagem):
-    user = get_user(mensagem.from_user.id)
-    nome = mensagem.from_user.first_name
-    faltam = 40 - user["xp"]
-    bot.reply_to(mensagem, f"""**LEVEL DE {nome.upper()}**
-    
-Nível: {user['level']}/100
-XP: {user['xp']}/40
-Mensagens: {user['msgs']}
+    new_level = (xp // 100) + 1
+    xp_users[user_id]["level"] = new_level
 
-Faltam {faltam} msgs pra upar!""")
+    if new_level > old_level:
+        bot.reply_to(
+            message,
+            f"🎉 <b>Parabéns, {get_name(user)}!</b>\n\n"
+            f"⭐ Você chegou ao <b>nível {new_level}</b>!"
+        )
 
-@bot.message_handler(commands=['oi'])
-def oi(mensagem): 
-    bot.reply_to(mensagem, "Oii! Tudo bem? 😄")
 
-@bot.message_handler(commands=['hora'])
-def hora(mensagem): 
-    bot.reply_to(mensagem, f"Agora são {datetime.now().strftime('%H:%M:%S')}")
+# ============================================================
+# START
+# ============================================================
 
-@bot.message_handler(commands=['info'])
-def info(mensagem):
-    u = mensagem.from_user
-    bot.reply_to(mensagem, f"**Suas infos:**\nNome: {u.first_name}\nID: {u.id}")
+@bot.message_handler(commands=["start"])
+def start(message):
+    bot.reply_to(
+        message,
+        "🤖 <b>Bot iniciado!</b>\n\n"
+        "Digite /ajuda para ver os comandos."
+    )
 
-@bot.message_handler(commands=['id'])
-def id(mensagem): 
-    bot.reply_to(mensagem, f"Seu ID: {mensagem.from_user.id}")
 
-# === DIVERSÃO ===
-@bot.message_handler(commands=['brincadeira'])
-def brincadeira(mensagem): 
-    bot.reply_to(mensagem, random.choice(frases_zoeira))
+# ============================================================
+# AJUDA
+# ============================================================
 
-@bot.message_handler(commands=['chipa'])
-def chipa(mensagem):
-    if mensagem.chat.type in ['group', 'supergroup']:
-        try:
-            membros = bot.get_chat_administrators(mensagem.chat.id)
-            p1 = random.choice(membros).user.first_name
-            p2 = random.choice(membros).user.first_name
-            while p1 == p2: 
-                p2 = random.choice(membros).user.first_name
-            bot.reply_to(mensagem, f"💘 SHIP OFICIAL 💘\n{p1} + {p2} = CASAL!")
-        except: 
-            bot.reply_to(mensagem, "Erro ao pegar membros")
-    else: 
-        bot.reply_to(mensagem, "Só funciona em grupo!")
+@bot.message_handler(commands=["ajuda", "help"])
+def ajuda(message):
+    texto = """
+🤖 <b>COMANDOS DO BOT</b>
 
-@bot.message_handler(commands=['sorteio'])
-def sorteio(mensagem): 
-    bot.reply_to(mensagem, f"Sorteando... 🎲\nCaiu em: {mensagem.from_user.first_name}!")
+🎮 <b>BRINCADEIRAS</b>
 
-@bot.message_handler(commands=['piada'])
-def piada(mensagem): 
-    bot.reply_to(mensagem, random.choice(piadas))
+/dado - Rola um dado
+/moeda - Cara ou coroa
+/8ball - Pergunta para a bola mágica
+/roleta - Roleta da sorte
+/adivinhar - Jogo de adivinhação
 
-@bot.message_handler(commands=['dado'])
-def dado(mensagem): 
-    bot.reply_to(mensagem, f"Você tirou: {random.randint(1,6)} 🎲")
+⭐ <b>NÍVEIS</b>
 
-@bot.message_handler(commands=['moeda'])
-def moeda(mensagem): 
-    bot.reply_to(mensagem, f"Caiu: {random.choice(['Cara', 'Coroa'])} 🪙")
+/nivel - Mostra seu nível
+/ranking - Ranking de XP
 
-# === UTILIDADES ===
-@bot.message_handler(commands=['calc'])
-def calc(mensagem):
+🛡️ <b>ADMINISTRAÇÃO</b>
+
+/ban - Banir usuário
+/unban - Desbanir usuário
+/kick - Expulsar usuário
+/mute - Suspender usuário
+/unmute - Retirar suspensão
+/warn - Dar advertência
+
+👋 O bot também envia mensagens automáticas
+quando alguém entra ou sai do grupo.
+"""
+
+    bot.reply_to(message, texto)
+
+
+# ============================================================
+# BRINCADEIRA 1 - DADO
+# ============================================================
+
+@bot.message_handler(commands=["dado"])
+def dado(message):
+    numero = random.randint(1, 6)
+
+    bot.reply_to(
+        message,
+        f"🎲 <b>O dado caiu em:</b> {numero}"
+    )
+
+    add_xp(message, 10)
+
+
+# ============================================================
+# BRINCADEIRA 2 - MOEDA
+# ============================================================
+
+@bot.message_handler(commands=["moeda"])
+def moeda(message):
+    resultado = random.choice(["🪙 Cara", "🪙 Coroa"])
+
+    bot.reply_to(
+        message,
+        f"🪙 <b>Resultado:</b> {resultado}"
+    )
+
+    add_xp(message, 10)
+
+
+# ============================================================
+# BRINCADEIRA 3 - BOLA MÁGICA
+# ============================================================
+
+@bot.message_handler(commands=["8ball"])
+def oito_bola(message):
+    respostas = [
+        "🎱 Com certeza!",
+        "🎱 Sim!",
+        "🎱 Provavelmente.",
+        "🎱 Talvez...",
+        "🎱 Não conte com isso.",
+        "🎱 Acho que não.",
+        "🎱 Não!",
+        "🎱 O futuro ainda não sabe."
+    ]
+
+    resposta = random.choice(respostas)
+
+    bot.reply_to(
+        message,
+        f"<b>🎱 Bola Mágica</b>\n\n{resposta}"
+    )
+
+    add_xp(message, 10)
+
+
+# ============================================================
+# BRINCADEIRA 4 - ROLETA
+# ============================================================
+
+@bot.message_handler(commands=["roleta"])
+def roleta(message):
+    resultados = [
+        "😎 Você ganhou!",
+        "😂 Você perdeu!",
+        "🔥 JACKPOT!",
+        "😈 Quase!",
+        "🍀 Hoje você está com sorte!",
+        "💀 A roleta te escolheu..."
+    ]
+
+    resultado = random.choice(resultados)
+
+    bot.reply_to(
+        message,
+        f"🎰 <b>Roleta</b>\n\n{resultado}"
+    )
+
+    add_xp(message, 15)
+
+
+# ============================================================
+# BRINCADEIRA 5 - ADIVINHAÇÃO
+# ============================================================
+
+@bot.message_handler(commands=["adivinhar"])
+def adivinhar(message):
+    numero = random.randint(1, 10)
+
+    bot.reply_to(
+        message,
+        "🧠 <b>Jogo de adivinhação!</b>\n\n"
+        "Pense em um número de 1 a 10...\n"
+        f"🤔 Eu escolho: <b>{numero}</b>"
+    )
+
+    add_xp(message, 15)
+
+
+# ============================================================
+# SISTEMA DE NÍVEL
+# ============================================================
+
+@bot.message_handler(commands=["nivel"])
+def nivel(message):
+    user_id = message.from_user.id
+
+    if user_id not in xp_users:
+        xp_users[user_id] = {
+            "name": get_name(message.from_user),
+            "xp": 0,
+            "level": 1
+        }
+
+    dados = xp_users[user_id]
+
+    xp = dados["xp"]
+    level = dados["level"]
+
+    xp_proximo = level * 100
+    faltam = xp_proximo - xp
+
+    bot.reply_to(
+        message,
+        f"⭐ <b>PERFIL</b>\n\n"
+        f"👤 Nome: <b>{get_name(message.from_user)}</b>\n"
+        f"🏆 Nível: <b>{level}</b>\n"
+        f"✨ XP: <b>{xp}</b>\n"
+        f"📈 Próximo nível: <b>{faltam} XP</b>"
+    )
+
+
+# ============================================================
+# RANKING
+# ============================================================
+
+@bot.message_handler(commands=["ranking"])
+def ranking(message):
+    if not xp_users:
+        bot.reply_to(message, "📊 Ainda não existe ninguém no ranking.")
+        return
+
+    ranking_lista = sorted(
+        xp_users.values(),
+        key=lambda x: x["xp"],
+        reverse=True
+    )
+
+    texto = "🏆 <b>RANKING DE XP</b>\n\n"
+
+    for posicao, usuario in enumerate(ranking_lista[:10], start=1):
+        texto += (
+            f"{posicao}º - "
+            f"<b>{usuario['name']}</b> "
+            f"⭐ Nível {usuario['level']} "
+            f"({usuario['xp']} XP)\n"
+        )
+
+    bot.reply_to(message, texto)
+
+
+# ============================================================
+# ADMIN - BAN
+# ============================================================
+
+@bot.message_handler(commands=["ban"])
+def ban(message):
+    if not admin_only(message):
+        return
+
+    target = get_target(message)
+
+    if not target:
+        bot.reply_to(
+            message,
+            "❌ Responda à mensagem da pessoa que deseja banir."
+        )
+        return
+
+    if is_admin(message.chat.id, target.id):
+        bot.reply_to(
+            message,
+            "❌ Não posso banir um administrador."
+        )
+        return
+
     try:
-        conta = mensagem.text.replace('/calc ', '')
-        resultado = eval(conta)
-        bot.reply_to(mensagem, f"Resultado: {resultado}")
-    except: 
-        bot.reply_to(mensagem, "Use: /calc 2+2")
+        bot.ban_chat_member(
+            message.chat.id,
+            target.id
+        )
 
-@bot.message_handler(commands=['link'])
-def link(mensagem):
-    if mensagem.chat.type in ['group', 'supergroup']:
+        bot.reply_to(
+            message,
+            f"🔨 <b>{get_name(target)}</b> foi banido."
+        )
+
+    except Exception as e:
+        bot.reply_to(
+            message,
+            f"❌ Não consegui banir o usuário.\n\n<code>{e}</code>"
+        )
+
+
+# ============================================================
+# ADMIN - UNBAN
+# ============================================================
+
+@bot.message_handler(commands=["unban"])
+def unban(message):
+    if not admin_only(message):
+        return
+
+    target = get_target(message)
+
+    if not target:
+        bot.reply_to(
+            message,
+            "❌ Responda à mensagem do usuário."
+        )
+        return
+
+    try:
+        bot.unban_chat_member(
+            message.chat.id,
+            target.id,
+            only_if_banned=True
+        )
+
+        bot.reply_to(
+            message,
+            f"✅ <b>{get_name(target)}</b> foi desbanido."
+        )
+
+    except Exception as e:
+        bot.reply_to(
+            message,
+            f"❌ Erro ao desbanir.\n\n<code>{e}</code>"
+        )
+
+
+# ============================================================
+# ADMIN - KICK
+# ============================================================
+
+@bot.message_handler(commands=["kick"])
+def kick(message):
+    if not admin_only(message):
+        return
+
+    target = get_target(message)
+
+    if not target:
+        bot.reply_to(
+            message,
+            "❌ Responda à mensagem da pessoa que deseja expulsar."
+        )
+        return
+
+    if is_admin(message.chat.id, target.id):
+        bot.reply_to(
+            message,
+            "❌ Não posso expulsar um administrador."
+        )
+        return
+
+    try:
+        bot.ban_chat_member(
+            message.chat.id,
+            target.id
+        )
+
+        bot.unban_chat_member(
+            message.chat.id,
+            target.id
+        )
+
+        bot.reply_to(
+            message,
+            f"👢 <b>{get_name(target)}</b> foi expulso."
+        )
+
+    except Exception as e:
+        bot.reply_to(
+            message,
+            f"❌ Erro ao expulsar.\n\n<code>{e}</code>"
+        )
+
+
+# ============================================================
+# ADMIN - MUTE / SUSPENSÃO
+# ============================================================
+
+@bot.message_handler(commands=["mute"])
+def mute(message):
+    if not admin_only(message):
+        return
+
+    target = get_target(message)
+
+    if not target:
+        bot.reply_to(
+            message,
+            "❌ Responda à mensagem da pessoa que deseja suspender.\n\n"
+            "Exemplo:\n"
+            "<code>/mute 10 spam</code>"
+        )
+        return
+
+    if is_admin(message.chat.id, target.id):
+        bot.reply_to(
+            message,
+            "❌ Não posso suspender um administrador."
+        )
+        return
+
+    partes = message.text.split(maxsplit=2)
+
+    minutos = 10
+    motivo = "Não informado"
+
+    if len(partes) >= 2:
         try:
-            link_convite = bot.export_chat_invite_link(mensagem.chat.id)
-            bot.reply_to(mensagem, f"🔗 Link do grupo:\n{link_convite}")
-        except:
-            bot.reply_to(mensagem, "❌ Não tenho permissão pra pegar o link. Me coloca como ADM")
-    else:
-        bot.reply_to(mensagem, "Esse comando só funciona em grupo!")
+            minutos = int(partes[1])
+        except ValueError:
+            bot.reply_to(
+                message,
+                "❌ O tempo precisa ser um número.\n\n"
+                "Exemplo: <code>/mute 10 spam</code>"
+            )
+            return
 
-# === ADMIN - AGORA SÓ ADM PODE USAR ===
-@bot.message_handler(commands=['ban'])
-def ban(mensagem):
-    if not is_admin(mensagem.chat.id, mensagem.from_user.id):
-        return bot.reply_to(mensagem, "❌ Só administradores podem usar esse comando!")
-    
-    if mensagem.reply_to_message:
-        try: 
-            bot.ban_chat_member(mensagem.chat.id, mensagem.reply_to_message.from_user.id)
-            bot.reply_to(mensagem, f"🔨 {mensagem.reply_to_message.from_user.first_name} foi banido!")
-        except: 
-            bot.reply_to(mensagem, "Sem permissão. Me coloca como ADM")
-    else: 
-        bot.reply_to(mensagem, "Responde a msg da pessoa")
+    if len(partes) >= 3:
+        motivo = partes[2]
 
-@bot.message_handler(commands=['kick'])
-def kick(mensagem):
-    if not is_admin(mensagem.chat.id, mensagem.from_user.id):
-        return bot.reply_to(mensagem, "❌ Só administradores podem usar esse comando!")
-        
-    if mensagem.reply_to_message:
-        try: 
-            bot.ban_chat_member(mensagem.chat.id, mensagem.reply_to_message.from_user.id)
-            bot.unban_chat_member(mensagem.chat.id, mensagem.reply_to_message.from_user.id)
-            bot.reply_to(mensagem, f"👢 {mensagem.reply_to_message.from_user.first_name} foi expulso!")
-        except: 
-            bot.reply_to(mensagem, "Sem permissão. Me coloca como ADM")
-    else: 
-        bot.reply_to(mensagem, "Responde a msg da pessoa")
+    if minutos <= 0:
+        bot.reply_to(message, "❌ O tempo deve ser maior que zero.")
+        return
 
-@bot.message_handler(commands=['del'])
-def delete(mensagem):
-    if not is_admin(mensagem.chat.id, mensagem.from_user.id):
-        return bot.reply_to(mensagem, "❌ Só administradores podem usar esse comando!")
-        
-    if mensagem.reply_to_message:
-        try: 
-            bot.delete_message(mensagem.chat.id, mensagem.reply_to_message.message_id)
-            bot.delete_message(mensagem.chat.id, mensagem.message_id)
-        except: 
-            bot.reply_to(mensagem, "Sem permissão. Me coloca como ADM")
+    try:
+        until = datetime.now() + timedelta(minutes=minutos)
 
-@bot.message_handler(commands=['mute'])
-def mute(mensagem):
-    if not is_admin(mensagem.chat.id, mensagem.from_user.id):
-        return bot.reply_to(mensagem, "❌ Só administradores podem usar esse comando!")
-    if mensagem.reply_to_message:
-        try:
-            until = datetime.now() + timedelta(hours=1)
-            bot.restrict_chat_member(mensagem.chat.id, mensagem.reply_to_message.from_user.id, until_date=until)
-            bot.reply_to(mensagem, f"🔇 {mensagem.reply_to_message.from_user.first_name} foi mutado por 1h")
-        except:
-            bot.reply_to(mensagem, "Sem permissão. Me coloca como ADM")
-    else:
-        bot.reply_to(mensagem, "Responde a msg da pessoa")
+        permissions = types.ChatPermissions(
+            can_send_messages=False
+        )
 
-@bot.message_handler(commands=['unmute'])
-def unmute(mensagem):
-    if not is_admin(mensagem.chat.id, mensagem.from_user.id):
-        return bot.reply_to(mensagem, "❌ Só administradores podem usar esse comando!")
-    if mensagem.reply_to_message:
-        try:
-            bot.restrict_chat_member(mensagem.chat.id, mensagem.reply_to_message.from_user.id, can_send_messages=True)
-            bot.reply_to(mensagem, f"🔊 {mensagem.reply_to_message.from_user.first_name} foi desmutado")
-        except:
-            bot.reply_to(mensagem, "Sem permissão. Me coloca como ADM")
-    else:
-        bot.reply_to(mensagem, "Responde a msg da pessoa")
+        bot.restrict_chat_member(
+            message.chat.id,
+            target.id,
+            permissions=permissions,
+            until_date=until
+        )
 
-# === DETECTOR DE MENSAGENS PRA UPAR LEVEL ===
-@bot.message_handler(func=lambda msg: True)
-def contador(mensagem):
-    if mensagem.from_user and not mensagem.text.startswith('/'):
-        user_id = mensagem.from_user.id
-        nome = mensagem.from_user.first_name
-        upou = upar_level(user_id, nome)
-        if upou:
-            bot.send_message(mensagem.chat.id, upou)
+        bot.reply_to(
+            message,
+            f"🔇 <b>SUSPENSÃO APLICADA</b>\n\n"
+            f"👤 Usuário: <b>{get_name(target)}</b>\n"
+            f"⏱️ Tempo: <b>{minutos} minutos</b>\n"
+            f"📝 Motivo: <b>{motivo}</b>"
+        )
 
-print("SUPERBOT COMPLETO rodando! Ctrl+C pra parar")
-bot.polling()
+    except Exception as e:
+        bot.reply_to(
+            message,
+            f"❌ Não consegui suspender o usuário.\n\n"
+            f"<code>{e}</code>"
+        )
+
+
+# ============================================================
+# ADMIN - UNMUTE
+# ============================================================
+
+@bot.message_handler(commands=["unmute"])
+def unmute(message):
+    if not admin_only(message):
+        return
+
+    target = get_target(message)
+
+    if not target:
+        bot.reply_to(
+            message,
+            "❌ Responda à mensagem do usuário."
+        )
+        return
+
+    try:
+        permissions = types.ChatPermissions(
+            can_send_messages=True,
+            can_send_audios=True,
+            can_send_documents=True,
+            can_send_photos=True,
+            can_send_videos=True,
+            can_send_video_notes=True,
+            can_send_voice_notes=True,
+            can_send_polls=True,
+            can_send_other_messages=True,
+            can_add_web_page_previews=True
+        )
+
+        bot.restrict_chat_member(
+            message.chat.id,
+            target.id,
+            permissions=permissions
+        )
+
+        bot.reply_to(
+            message,
+            f"🔊 <b>{get_name(target)}</b> pode falar novamente."
+        )
+
+    except Exception as e:
+        bot.reply_to(
+            message,
+            f"❌ Erro ao retirar suspensão.\n\n"
+            f"<code>{e}</code>"
+        )
+
+
+# ============================================================
+# ADMIN - WARN
+# ============================================================
+
+@bot.message_handler(commands=["warn"])
+def warn(message):
+    if not admin_only(message):
+        return
+
+    target = get_target(message)
+
+    if not target:
+        bot.reply_to(
+            message,
+            "❌ Responda à mensagem do usuário."
+        )
+        return
+
+    partes = message.text.split(maxsplit=1)
+    motivo = partes[1] if len(partes) > 1 else "Não informado"
+
+    key = (message.chat.id, target.id)
+
+    warnings[key] = warnings.get(key, 0) + 1
+
+    quantidade = warnings[key]
+
+    bot.reply_to(
+        message,
+        f"⚠️ <b>ADVERTÊNCIA</b>\n\n"
+        f"👤 Usuário: <b>{get_name(target)}</b>\n"
+        f"📊 Advertências: <b>{quantidade}</b>\n"
+        f"📝 Motivo: <b>{motivo}</b>"
+    )
+
+
+# ============================================================
+# MENSAGEM DE BOAS-VINDAS
+# ============================================================
+
+@bot.message_handler(content_types=["new_chat_members"])
+def boas_vindas(message):
+    for user in message.new_chat_members:
+        bot.send_message(
+            message.chat.id,
+            f"🎉 <b>Bem-vindo(a), {get_name(user)}!</b>\n\n"
+            f"👋 Seja muito bem-vindo(a) ao grupo!\n"
+            f"🎮 Use /ajuda para conhecer o bot."
+        )
+
+
+# ============================================================
+# MENSAGEM DE SAÍDA
+# ============================================================
+
+@bot.message_handler(content_types=["left_chat_member"])
+def despedida(message):
+    user = message.left_chat_member
+
+    bot.send_message(
+        message.chat.id,
+        f"👋 <b>{get_name(user)}</b> saiu do grupo.\n\n"
+        f"Até mais! 🥲"
+    )
+
+
+# ============================================================
+# GANHO DE XP POR MENSAGEM
+# ============================================================
+
+@bot.message_handler(
+    content_types=[
+        "text",
+        "photo",
+        "video",
+        "audio",
+        "document",
+        "sticker"
+    ]
+)
+def mensagens(message):
+    # Ignora comandos
+    if message.text and message.text.startswith("/"):
+        return
+
+    add_xp(message, 5)
+
+
+# ============================================================
+# INICIAR BOT
+# ============================================================
+
+print("🤖 Bot iniciado com sucesso!")
+
+while True:
+    try:
+        bot.infinity_polling(
+            timeout=60,
+            long_polling_timeout=30
+        )
+
+    except Exception as e:
+        print(f"❌ Erro no bot: {e}")
+        print("🔄 Reiniciando em 5 segundos...")
+        time.sleep(5)
